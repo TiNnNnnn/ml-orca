@@ -32,6 +32,19 @@ def flag(out, field, value):
     number(out, field, None if value is None else int(value))
 
 
+# learning_ir v2 uses Tuuli's CDSLBindingSignatures, result first.
+_BINDING_TYPES = {
+    'Ref': {k * 2 for k in 'tapsfneowmbrhvc'},
+    'Not': {'pp'}, 'NotTrue': {'pp'}, 'And': {'ppp'}, 'Or': {'ppp'}, 'NullSafeEq': {'paa'},
+    'Item': {'e', 'enae'}, 'ExprConcat': {'eee'}, 'ExprNulls': {'ea'},
+    'BoolValue': {'np'}, 'ValueBool': {'pn'}, 'Case': {'npnn'}, 'Column': {'na'},
+    'Call': {'nhv'}, 'Args': {'v', 'vnv'}, 'Compare': {'pcv'},
+    'Exists': {'pt'}, 'Subquery': {'nat'}, 'Any': {'pcvat'}, 'All': {'pcvat'},
+    'ScalarDeps': {'an', 'ae', 'ap', 'af'},
+    'Context': {k + 'n' for k in 'npewf'} | {k * 2 + 'n' for k in 'npewf'},
+}
+
+
 def rule_sequence(ir):
     """Prefix trees retain ordered children and canonical, rule-local symbol links."""
     version = ir.get('schema_version')
@@ -80,23 +93,20 @@ def rule_sequence(ir):
         number(out, 'bindings', len(ir['bindings']))
         for binding in ir['bindings']:
             if (set(binding) != {'kind', 'mode', 'symbols'}
-                    or binding['kind'] not in ('Not', 'NotTrue', 'And', 'Or', 'Ref', 'NullSafeEq')
+                    or not isinstance(binding['kind'], str)
                     or binding['mode'] not in ('match', 'build')
-                    or (binding['kind'] == 'Ref' and binding['mode'] != 'build')
-                    or not isinstance(binding['symbols'], list)
-                    or len(binding['symbols']) != (3 if binding['kind'] in ('And', 'Or', 'NullSafeEq') else 2)):
+                    or (binding['mode'] == 'match' and binding['kind'] in ('Ref', 'ScalarDeps', 'ExprNulls'))
+                    or not isinstance(binding['symbols'], list) or not binding['symbols']):
                 raise ValueError('invalid expression binding')
             category(out, 'binding_kind', binding['kind'])
             category(out, 'binding_mode', binding['mode'])
             references(binding['symbols'])
             result, *operands = binding['symbols']
             side = 'source' if binding['mode'] == 'match' else 'target'
-            types = [symbols[ref]['kind'] for ref in binding['symbols']]
-            signatures = ([['p', 'a', 'a']] if binding['kind'] == 'NullSafeEq' else
-                          [['p', 'p'], ['a', 'a']] if binding['kind'] == 'Ref' else
-                          [['p'] * len(binding['symbols'])])
+            types = ''.join(symbols[ref]['kind'] for ref in binding['symbols'])
             if (result in definitions or symbols[result]['side'] != side
-                    or types not in signatures
+                    or types not in _BINDING_TYPES.get(binding['kind'], ())
+                    or (binding['kind'] == 'Context' and len(operands) != (1 if side == 'source' else 2))
                     or (side == 'source' and any(symbols[ref]['side'] != side for ref in operands))):
                 raise ValueError('invalid expression binding symbols')
             definitions[result] = operands
