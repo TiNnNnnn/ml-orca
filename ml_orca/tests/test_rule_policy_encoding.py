@@ -80,6 +80,25 @@ class EncodingTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             rule_sequence({**ir, 'bindings': [{'kind': 'Ref', 'mode': 'build', 'symbols': [6, 0]}]})
 
+    def test_deferred_query_bindings_keep_typed_inputs_and_context(self):
+        ir = ir_fixture()
+        ir.update(schema_version=2, bindings=[
+            {'kind': 'Ref', 'mode': 'build', 'symbols': [9, 4]},
+            {'kind': 'Context', 'mode': 'match', 'symbols': [0, 10]},
+            {'kind': 'Subquery', 'mode': 'match', 'symbols': [10, 1, 4]},
+            {'kind': 'Column', 'mode': 'build', 'symbols': [11, 1]},
+            {'kind': 'Context', 'mode': 'build', 'symbols': [5, 0, 11]},
+            {'kind': 'ScalarDeps', 'mode': 'build', 'symbols': [6, 5]}])
+        ir['symbols'].extend({'kind': 'n', 'side': side} for side in ('source', 'target'))
+        self.assertIn(('binding_kind:Subquery', None), rule_sequence(ir))
+        self.assertEqual(len(rule_structure(ir)['constraint_references']), 11)
+        for index, refs in [(0, [9, 0]), (1, [0, 2, 10]), (2, [10, 4, 1]),
+                            (4, [5, 11]), (5, [6, 4])]:
+            invalid = deepcopy(ir)
+            invalid['bindings'][index]['symbols'] = refs
+            with self.assertRaises(ValueError):
+                rule_structure(invalid)
+
     def test_structure_and_reference_information_survives(self):
         ir = ir_fixture()
         original = rule_sequence(ir)

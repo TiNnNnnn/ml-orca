@@ -32,14 +32,52 @@ def flag(out, field, value):
     number(out, field, None if value is None else int(value))
 
 
+# learning_ir v2 uses Tuuli's CDSLBindingSignatures, result first.
+_BINDING_TYPES = {
+    'Ref': {k * 2 for k in 'tapsfneowmbrhvc'},
+    'Not': {'pp'}, 'NotTrue': {'pp'}, 'And': {'ppp'}, 'Or': {'ppp'}, 'NullSafeEq': {'paa'},
+    'Item': {'e', 'enae'}, 'ExprConcat': {'eee'}, 'ExprNulls': {'ea'},
+    'BoolValue': {'np'}, 'ValueBool': {'pn'}, 'Case': {'npnn'}, 'Column': {'na'},
+    'Call': {'nhv'}, 'Args': {'v', 'vnv'}, 'Compare': {'pcv'},
+    'Exists': {'pt'}, 'Subquery': {'nat'}, 'Any': {'pcvat'}, 'All': {'pcvat'},
+    'ScalarDeps': {'an', 'ae', 'ap', 'af'},
+    'Context': {k + 'n' for k in 'npewf'} | {k * 2 + 'n' for k in 'npewf'},
+}
+
+
 def rule_sequence(ir):
     """Prefix trees retain ordered children and canonical, rule-local symbol links."""
+    sequence, _ = _encode_rule(ir)
+    return sequence
+
+
+def _check_cycles(definitions):
+    done, active = set(), set()
+
+    def validate(ref):
+        if ref in active:
+            raise ValueError('cyclic expression binding')
+        if ref in done:
+            return
+        active.add(ref)
+        if ref in definitions:
+            for operand in definitions[ref]['symbols'][1:]:
+                validate(operand)
+        active.remove(ref)
+        done.add(ref)
+
+    for ref in definitions:
+        validate(ref)
+
+
+def _encode_rule(ir):
+    """Validate once and keep the binding index for the optional tree encoder."""
     version = ir.get('schema_version')
     if type(version) is not int or version not in (1, 2):
         raise ValueError('require native learning_ir version 1 or 2')
     if (version == 1 and 'bindings' in ir) or (version == 2 and not isinstance(ir.get('bindings'), list)):
         raise ValueError('expression bindings require learning_ir version 2')
-    out, seen = [], []
+    out, seen = [], {}
     symbols = ir['symbols']
     for symbol in symbols:
         if (set(symbol) != {'kind', 'side'} or symbol['side'] not in ('source', 'target')
@@ -51,8 +89,7 @@ def rule_sequence(ir):
         for ref in refs:
             if type(ref) is not int or not 0 <= ref < len(symbols):
                 raise ValueError('invalid symbol reference')
-            if ref not in seen:
-                seen.append(ref)
+            seen[ref] = None
             symbol = symbols[ref]
             number(out, 'ref:' + symbol['kind'] + ':' + symbol['side'], ref)
 
@@ -80,44 +117,27 @@ def rule_sequence(ir):
         number(out, 'bindings', len(ir['bindings']))
         for binding in ir['bindings']:
             if (set(binding) != {'kind', 'mode', 'symbols'}
-                    or binding['kind'] not in ('Not', 'NotTrue', 'And', 'Or', 'Ref', 'NullSafeEq')
+                    or not isinstance(binding['kind'], str)
                     or binding['mode'] not in ('match', 'build')
-                    or (binding['kind'] == 'Ref' and binding['mode'] != 'build')
-                    or not isinstance(binding['symbols'], list)
-                    or len(binding['symbols']) != (3 if binding['kind'] in ('And', 'Or', 'NullSafeEq') else 2)):
+                    or (binding['mode'] == 'match' and binding['kind'] in ('Ref', 'ScalarDeps', 'ExprNulls'))
+                    or not isinstance(binding['symbols'], list) or not binding['symbols']):
                 raise ValueError('invalid expression binding')
             category(out, 'binding_kind', binding['kind'])
             category(out, 'binding_mode', binding['mode'])
             references(binding['symbols'])
             result, *operands = binding['symbols']
             side = 'source' if binding['mode'] == 'match' else 'target'
-            types = [symbols[ref]['kind'] for ref in binding['symbols']]
-            signatures = ([['p', 'a', 'a']] if binding['kind'] == 'NullSafeEq' else
-                          [['p', 'p'], ['a', 'a']] if binding['kind'] == 'Ref' else
-                          [['p'] * len(binding['symbols'])])
+            types = ''.join(symbols[ref]['kind'] for ref in binding['symbols'])
             if (result in definitions or symbols[result]['side'] != side
-                    or types not in signatures
+                    or types not in _BINDING_TYPES.get(binding['kind'], ())
+                    or (binding['kind'] == 'Context' and len(operands) != (1 if side == 'source' else 2))
                     or (side == 'source' and any(symbols[ref]['side'] != side for ref in operands))):
                 raise ValueError('invalid expression binding symbols')
-            definitions[result] = operands
-        done, active = set(), set()
-
-        def validate(ref):
-            if ref in active:
-                raise ValueError('cyclic expression binding')
-            if ref in done:
-                return
-            active.add(ref)
-            for operand in definitions.get(ref, []):
-                validate(operand)
-            active.remove(ref)
-            done.add(ref)
-
-        for ref in definitions:
-            validate(ref)
-    if seen != list(range(len(symbols))):
+            definitions[result] = binding
+        _check_cycles(definitions)
+    if list(seen) != list(range(len(symbols))):
         raise ValueError('IR symbols are not encounter-order canonical')
-    return out
+    return out, definitions
 
 
 def policy_sequence(row):
@@ -140,12 +160,15 @@ def policy_sequence(row):
 
 def rule_structure(ir):
     """Native ordered trees and constraint/symbol incidence, not a flattened DSL sentence."""
-    rule_sequence(ir)  # Reuse the native version, field and canonical-reference checks.
+    _, definitions = _encode_rule(ir)
+    return _rule_structure(ir, definitions)
+
+
+def _rule_structure(ir, definitions):
     nodes, roots = [], {}
     symbols = ir['symbols']
     sequences = {'rule_node': [], 'rule_symbol': [], 'rule_constraint': []}
     occurrences = [[] for _ in symbols]
-    definitions = {b['symbols'][0]: b for b in ir.get('bindings', [])}
 
     def expression(ref):
         definition = definitions.get(ref)
@@ -328,7 +351,14 @@ def input_sequences(inputs, static_graph_snapshot=None, tree_rules=False):
         edge_sequences.append(out)
     catalog, foreign_keys = catalog_sequences(context['catalog'])
     query = query_context(inputs.get('query_sql'), context['catalog'])
-    result = {'sequences': {'rule': [rule_sequence(n['learning_ir']) for n in nodes],
+    rules, structures = [], []
+    for node in nodes:
+        ir = node['learning_ir']
+        sequence, definitions = _encode_rule(ir)
+        rules.append(sequence)
+        if tree_rules:
+            structures.append(_rule_structure(ir, definitions))
+    result = {'sequences': {'rule': rules,
                           'policy': [policy_sequence(policies.get(n['rule_hash'])) for n in nodes],
                           'relation': catalog, 'edge': edge_sequences, 'query': [query.pop('sequence')]},
             'rule_edges': edges, 'foreign_keys': foreign_keys,
@@ -340,7 +370,6 @@ def input_sequences(inputs, static_graph_snapshot=None, tree_rules=False):
                             'check_and_index_expressions', 'collation_semantics', 'histogram_boundaries'],
             'complete_prediction_input': False}
     if tree_rules:
-        structures = [rule_structure(node['learning_ir']) for node in nodes]
         for channel in ('rule_node', 'rule_symbol', 'rule_constraint'):
             result['sequences'][channel] = []
             for structure in structures:
@@ -375,8 +404,8 @@ def pre_memo_input_sequences(inputs, query_context, static_graph_snapshot):
     if requests is None:
         raise ValueError('pre-Memo features require the native request snapshot, including empty requests')
     features = input_sequences(inputs, static_graph_snapshot, tree_rules=True)
+    catalog = features['sequences']['relation']
     context = json.loads(read_snapshot(inputs['catalog_snapshot']))
-    catalog, _ = catalog_sequences(context['catalog'])
     oids = [str(r['oid']) for r in context['catalog']['relations']]
     if len(set(oids)) != len(oids) or any(not re.fullmatch(r'[1-9][0-9]{0,9}', oid) or int(oid) >= 2**32 for oid in oids):
         raise ValueError('invalid catalog relation identity')
