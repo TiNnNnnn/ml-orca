@@ -381,7 +381,7 @@ def run_dataset(
             start = run_command([
                 str(bindir / "pg_ctl"), "-D", str(data_dir), "-l",
                 str(server_log), "-o",
-                f"-c listen_addresses='' -c logging_collector=off "
+                f"-c listen_addresses='' -c logging_collector=off -c pg_orca.use_rule_catalog=off "
                 f"-k {socket_dir} -p {port}", "start",
             ], environment=environment)
             if start.returncode != 0:

@@ -70,7 +70,7 @@ trap cleanup EXIT
 "$PG_BINDIR/initdb" -D "$DATA_DIR" --no-locale --encoding=UTF8 --auth=trust >/dev/null
 MONSOON_DSL_RULES="$RULES_FILE" \
     "$PG_BINDIR/pg_ctl" -D "$DATA_DIR" -l "$SERVER_LOG" \
-    -o "-c listen_addresses='' -c logging_collector=off -k $SOCKET_DIR -p $PORT" \
+    -o "-c listen_addresses='' -c logging_collector=off -c pg_orca.use_rule_catalog=off -k $SOCKET_DIR -p $PORT" \
     start >/dev/null || {
         echo "PostgreSQL startup log:" >&2
         tail -n 40 "$SERVER_LOG" >&2 || true

@@ -131,7 +131,7 @@ if [[ "$COMPRESS_LOGS" = 1 ]]; then
 fi
 MONSOON_DSL_RULES="$RULES_FILE" \
     "$PG_BINDIR/pg_ctl" -D "$DATA_DIR" -l "$SERVER_LOG" \
-    -o "-c listen_addresses='' -c logging_collector=off $SERVER_LOG_OPTIONS -k $SOCKET_DIR -p $PORT" \
+    -o "-c listen_addresses='' -c logging_collector=off -c pg_orca.use_rule_catalog=off $SERVER_LOG_OPTIONS -k $SOCKET_DIR -p $PORT" \
     start >/dev/null || {
         tail -n 40 "$SERVER_LOG" >&2 || true
         fail "temporary PostgreSQL server did not start"

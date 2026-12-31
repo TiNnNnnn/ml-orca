@@ -2019,7 +2019,7 @@ def main() -> int:
         log = args.output / "postgresql.log"
         start = run([
             str(pg_bindir / "pg_ctl"), "-D", str(data), "-l", str(log),
-            "-o", f"-c listen_addresses='' -c logging_collector=off -k {socket} -p {args.port}", "start",
+            "-o", f"-c listen_addresses='' -c logging_collector=off -c pg_orca.use_rule_catalog=off -k {socket} -p {args.port}", "start",
         ], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         if start.returncode:
             raise RuntimeError(start.stdout)
